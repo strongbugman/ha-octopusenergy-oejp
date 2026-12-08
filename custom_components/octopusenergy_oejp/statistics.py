@@ -108,6 +108,7 @@ async def _write_supply_point_statistics(
     StatisticData: type,
     StatisticMetaData: type,
     get_last_statistics: object,
+    mean_type: int | None,
 ) -> None:
     """Write hourly energy (and where available cost) statistics for one supply point."""
     if not point.half_hourly_readings:
@@ -120,6 +121,11 @@ async def _write_supply_point_statistics(
     fp = _fingerprint(point.id)
     sorted_energy_hours = sorted(hourly_energy)
 
+    def aggregation_metadata(unit_class: str | None) -> dict[str, object]:
+        if mean_type is None:
+            return {"has_mean": False}
+        return {"mean_type": mean_type, "unit_class": unit_class}
+
     # --- Energy ---
     energy_stat_id = f"{domain}:{fp}_energy"
     energy_meta = StatisticMetaData(
@@ -127,8 +133,8 @@ async def _write_supply_point_statistics(
         source=domain,
         name=f"Supply Point {fp} Electricity Consumption",
         unit_of_measurement="kWh",
-        has_mean=False,
         has_sum=True,
+        **aggregation_metadata("energy"),
     )
 
     # Retrieve the last stored sum so new rows are strictly monotonic.
@@ -163,8 +169,8 @@ async def _write_supply_point_statistics(
             source=domain,
             name=f"Supply Point {fp} Electricity Cost",
             unit_of_measurement="JPY",
-            has_mean=False,
             has_sum=True,
+            **aggregation_metadata(None),
         )
 
         cost_base_sum = 0.0
@@ -216,6 +222,14 @@ async def async_insert_statistics(
         )
         return
 
+    # Older Recorder versions use has_mean instead of StatisticMeanType.
+    try:
+        from homeassistant.components.recorder.statistics import StatisticMeanType  # noqa: PLC0415
+    except ImportError:
+        mean_type = None
+    else:
+        mean_type = StatisticMeanType.NONE
+
     from .const import DOMAIN  # noqa: PLC0415
 
     for point in snapshot.iter_supply_points():
@@ -229,4 +243,5 @@ async def async_insert_statistics(
             StatisticData,
             StatisticMetaData,
             get_last_statistics,
+            mean_type,
         )

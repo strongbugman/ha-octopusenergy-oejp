@@ -207,6 +207,54 @@ def test_async_insert_statistics_calls_add_external_statistics():
     assert cost_stats[0].sum == pytest.approx(21.0)
 
 
+def test_async_insert_statistics_uses_modern_recorder_metadata():
+    from enum import IntEnum
+    from types import ModuleType, SimpleNamespace
+
+    class StatisticMeanType(IntEnum):
+        NONE = 0
+
+    snapshot = parse_energy_snapshot(SAMPLE_SNAPSHOT_RESPONSE)
+    point = next(iter(snapshot.iter_supply_points()))
+    point.half_hourly_readings = [
+        ElectricityHalfHourReading(
+            "2024-01-15T00:00:00+00:00", "2024-01-15T00:30:00+00:00", "0.3", "9.0", None,
+        ),
+    ]
+
+    calls = []
+
+    def add_statistics(hass, metadata, statistics):
+        for key in ("mean_type", "unit_class"):
+            if key not in metadata:
+                raise ValueError(f"Statistics metadata must specify {key}")
+        calls.append((metadata, list(statistics)))
+
+    recorder = ModuleType("homeassistant.components.recorder.statistics")
+    vars(recorder).update(
+        async_add_external_statistics=add_statistics,
+        get_last_statistics=lambda *args: {},
+        StatisticData=SimpleNamespace,
+        StatisticMetaData=dict,
+        StatisticMeanType=StatisticMeanType,
+    )
+    with patch.dict("sys.modules", {recorder.__name__: recorder}):
+        _run(async_insert_statistics(MagicMock(), snapshot))
+
+    fingerprint = _fingerprint(point.id)
+    assert len(calls) == 2
+    for (metadata, rows), (kind, unit, unit_class, total) in zip(
+        calls, [("energy", "kWh", "energy", 0.3), ("cost", "JPY", None, 9.0)], strict=True,
+    ):
+        assert metadata["statistic_id"] == f"octopusenergy_oejp:{fingerprint}_{kind}"
+        assert metadata["mean_type"] is StatisticMeanType.NONE
+        assert metadata["unit_class"] == unit_class
+        assert metadata["unit_of_measurement"] == unit
+        assert metadata["has_sum"] is True
+        assert "has_mean" not in metadata
+        assert len(rows) == 1 and rows[0].sum == pytest.approx(total)
+
+
 def test_async_insert_statistics_skips_point_with_no_readings():
     snapshot = parse_energy_snapshot(SAMPLE_SNAPSHOT_RESPONSE)
     point = next(snapshot.iter_supply_points())
